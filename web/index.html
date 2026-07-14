@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <!--
+    If you are serving your web app in a path other than the root, change the
+    href value below to reflect the base path you are serving from.
+
+    The path provided below has to start and end with a slash "/" in order for
+    it to work correctly.
+
+    For more details:
+    * https://developer.mozilla.org/en-US/docs/Web/HTML/Element/base
+
+    This is a placeholder for base href that will be replaced by the value of
+    the `--base-href` argument provided to `flutter build`.
+  -->
+  <base href="$FLUTTER_BASE_HREF">
+
+  <meta charset="UTF-8">
+  <meta content="IE=Edge" http-equiv="X-UA-Compatible">
+  <meta name="description" content="A new Flutter project.">
+
+  <!-- iOS meta tags & icons -->
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <meta name="apple-mobile-web-app-title" content="flutter_web_canvaskit_svg_repro">
+  <link rel="apple-touch-icon" href="icons/Icon-192.png">
+
+  <!-- Favicon -->
+  <link rel="icon" type="image/png" href="favicon.png"/>
+
+  <title>flutter_web_canvaskit_svg_repro</title>
+  <link rel="manifest" href="manifest.json">
+
+  <!--
+    Simulates the engine state observed in production telemetry on Safari/WebKit
+    (where it occurs without any patching):
+
+      1. WebGL surface creation fails for the engine's picture-rasterization
+         surface (`CanvasKitRenderer.pictureToImageSurface`) while the main
+         display surface keeps working. Here this is simulated by making
+         `MakeOnScreenGLSurface` return null for the 1x1 probe surface that
+         vector_graphics' `useHtmlRenderObject()` creates via
+         `Picture.toImageSync(1, 1)`. In production the same fallback is
+         entered via any of the engine's WebGL-failure triggers
+         (surface.dart `_createNewSurface`).
+
+      2. The engine then falls back to `Surface._makeSoftwareCanvasSurface`,
+         whose CanvasKit call also fails. In production Safari,
+         `MakeSWCanvasSurface`'s `instanceof HTMLCanvasElement` check fails for
+         the engine's own canvas element (which stringifies as
+         `[object HTMLCanvasElement]`), so CanvasKit throws
+         "Canvas with id [object HTMLCanvasElement] was not found". Here the
+         same throw is reproduced directly.
+
+    The engine wraps the failure into `CanvasKitError('Failed to create
+    CPU-based surface: ...')` (surface.dart `_makeSoftwareCanvasSurface`),
+    which escapes vector_graphics' probe uncaught.
+  -->
+  <script>
+    (function () {
+      let ck;
+      Object.defineProperty(window, 'flutterCanvasKit', {
+        configurable: true,
+        get() { return ck; },
+        set(value) {
+          ck = value;
+          const realMakeOnScreenGLSurface = ck.MakeOnScreenGLSurface;
+          ck.MakeOnScreenGLSurface = function (grContext, width, height, ...rest) {
+            if (width <= 2 && height <= 2) {
+              // Simulate WebGL surface creation failure for the tiny probe
+              // surface only; the display surface keeps rendering normally,
+              // matching production sessions (app rendered and navigated
+              // several routes before the crash).
+              return null;
+            }
+            return realMakeOnScreenGLSurface.call(this, grContext, width, height, ...rest);
+          };
+          const failingSWSurface = function (canvas) {
+            // Verbatim throw from CanvasKit's MakeSWCanvasSurface when the
+            // `instanceof HTMLCanvasElement` check fails (as observed on
+            // production Safari).
+            throw 'Canvas with id ' + canvas + ' was not found';
+          };
+          ck.MakeSWCanvasSurface = failingSWSurface;
+          ck.MakeOffscreenSWCanvasSurface = failingSWSurface;
+        },
+      });
+    })();
+  </script>
+</head>
+<body>
+  <script src="flutter_bootstrap.js" async></script>
+</body>
+</html>
