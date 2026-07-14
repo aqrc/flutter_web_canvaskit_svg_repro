@@ -34,31 +34,46 @@
 
   <!--
     Simulates the engine state observed in production telemetry on Safari/WebKit
-    (where it occurs without any patching):
+    (where it occurs without any patching): WebGL surface creation starts
+    failing mid-session, after the app has already rendered and navigated.
 
-      1. WebGL surface creation fails for the engine's picture-rasterization
-         surface (`CanvasKitRenderer.pictureToImageSurface`) while the main
-         display surface keeps working. Here this is simulated by making
-         `MakeOnScreenGLSurface` return null for the 1x1 probe surface that
-         vector_graphics' `useHtmlRenderObject()` creates via
-         `Picture.toImageSync(1, 1)`. In production the same fallback is
-         entered via any of the engine's WebGL-failure triggers
-         (surface.dart `_createNewSurface`).
+    The simulation stays dormant until the first pointerdown (the tap on
+    "Open Intro"), so the app boots and renders normally — matching production
+    sessions. Once armed:
 
-      2. The engine then falls back to `Surface._makeSoftwareCanvasSurface`,
-         whose CanvasKit call also fails. In production Safari,
-         `MakeSWCanvasSurface`'s `instanceof HTMLCanvasElement` check fails for
-         the engine's own canvas element (which stringifies as
-         `[object HTMLCanvasElement]`), so CanvasKit throws
-         "Canvas with id [object HTMLCanvasElement] was not found". Here the
-         same throw is reproduced directly.
+      1. New WebGL surface creation fails: `MakeOnScreenGLSurface` returns
+         null. Already-created surfaces (the display surface) keep working.
+         In production the engine enters the same fallback via any of its
+         WebGL-failure triggers.
 
-    The engine wraps the failure into `CanvasKitError('Failed to create
-    CPU-based surface: ...')` (surface.dart `_makeSoftwareCanvasSurface`),
-    which escapes vector_graphics' probe uncaught.
+      2. The engine falls back to its software-surface path, whose CanvasKit
+         call also fails. In production Safari, `MakeSWCanvasSurface`'s
+         `instanceof HTMLCanvasElement` check fails for the engine's own
+         canvas element (which stringifies as `[object HTMLCanvasElement]`),
+         so CanvasKit throws "Canvas with id [object HTMLCanvasElement] was
+         not found". Here the same throw is reproduced directly.
+
+    The resulting error escapes vector_graphics' `useHtmlRenderObject()`
+    probe uncaught when the first SvgPicture is built. What escapes differs
+    by engine version:
+      - Flutter 3.38.x: `Surface._makeSoftwareCanvasSurface` wraps the
+        failure into CanvasKitError('Failed to create CPU-based
+        surface: ...').
+      - Flutter 3.44.x: the refactored engine (`_recreateSoftwareSkSurface`)
+        has no such wrapper, so CanvasKit's bare JS string propagates
+        through `toImageSync` as-is — it is not even a Dart Error.
+
+    Do not resize the window after arming: the display surface would then
+    also need recreation, which is not part of the scenario under test.
   -->
   <script>
     (function () {
+      let armed = false;
+      window.addEventListener('pointerdown', () => {
+        armed = true;
+        console.warn('[sim] armed: WebGL surface creation will now fail');
+      }, { capture: true, once: true });
+
       let ck;
       Object.defineProperty(window, 'flutterCanvasKit', {
         configurable: true,
@@ -66,21 +81,21 @@
         set(value) {
           ck = value;
           const realMakeOnScreenGLSurface = ck.MakeOnScreenGLSurface;
-          ck.MakeOnScreenGLSurface = function (grContext, width, height, ...rest) {
-            if (width <= 2 && height <= 2) {
-              // Simulate WebGL surface creation failure for the tiny probe
-              // surface only; the display surface keeps rendering normally,
-              // matching production sessions (app rendered and navigated
-              // several routes before the crash).
+          ck.MakeOnScreenGLSurface = function (...args) {
+            if (armed) {
               return null;
             }
-            return realMakeOnScreenGLSurface.call(this, grContext, width, height, ...rest);
+            return realMakeOnScreenGLSurface.apply(this, args);
           };
+          const realMakeSWCanvasSurface = ck.MakeSWCanvasSurface;
           const failingSWSurface = function (canvas) {
-            // Verbatim throw from CanvasKit's MakeSWCanvasSurface when the
-            // `instanceof HTMLCanvasElement` check fails (as observed on
-            // production Safari).
-            throw 'Canvas with id ' + canvas + ' was not found';
+            if (armed) {
+              // Verbatim throw from CanvasKit's MakeSWCanvasSurface when the
+              // `instanceof HTMLCanvasElement` check fails (as observed on
+              // production Safari).
+              throw 'Canvas with id ' + canvas + ' was not found';
+            }
+            return realMakeSWCanvasSurface.call(this, canvas);
           };
           ck.MakeSWCanvasSurface = failingSWSurface;
           ck.MakeOffscreenSWCanvasSurface = failingSWSurface;
